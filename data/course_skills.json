@@ -1,0 +1,188 @@
+[
+  {
+    "course_id": "MATH 226",
+    "skills": []
+  },
+  {
+    "course_id": "MATH 227",
+    "skills": []
+  },
+  {
+    "course_id": "MATH 225",
+    "skills": [
+      "MATLAB"
+    ]
+  },
+  {
+    "course_id": "MATH 324",
+    "skills": []
+  },
+  {
+    "course_id": "PHYS 220",
+    "skills": []
+  },
+  {
+    "course_id": "PHYS 222",
+    "skills": []
+  },
+  {
+    "course_id": "PHYS 230",
+    "skills": []
+  },
+  {
+    "course_id": "PHYS 232",
+    "skills": []
+  },
+  {
+    "course_id": "CSC 101",
+    "skills": [
+      "Java"
+    ]
+  },
+  {
+    "course_id": "CSC 215",
+    "skills": [
+      "Java",
+      "object-oriented programming"
+    ]
+  },
+  {
+    "course_id": "CSC 220",
+    "skills": [
+      "Java",
+      "data structures",
+      "algorithms"
+    ]
+  },
+  {
+    "course_id": "CSC 230",
+    "skills": []
+  },
+  {
+    "course_id": "CSC 256",
+    "skills": []
+  },
+  {
+    "course_id": "CSC 300GW",
+    "skills": [
+      "software engineering",
+      "data privacy",
+      "version control"
+    ]
+  },
+  {
+    "course_id": "CSC 317",
+    "skills": [
+      "web development",
+      "HTML",
+      "CSS",
+      "JavaScript",
+      "Linux",
+      "databases"
+    ]
+  },
+  {
+    "course_id": "CSC 340",
+    "skills": [
+      "C++",
+      "data structures",
+      "algorithms"
+    ]
+  },
+  {
+    "course_id": "CSC 413",
+    "skills": [
+      "software engineering",
+      "object-oriented programming"
+    ]
+  },
+  {
+    "course_id": "CSC 415",
+    "skills": [
+      "operating systems",
+      "C"
+    ]
+  },
+  {
+    "course_id": "CSC 510",
+    "skills": [
+      "algorithms"
+    ]
+  },
+  {
+    "course_id": "CSC 648",
+    "skills": [
+      "software engineering"
+    ]
+  },
+  {
+    "course_id": "CSC 520",
+    "skills": []
+  },
+  {
+    "course_id": "CSC 620",
+    "skills": [
+      "natural language processing",
+      "artificial intelligence"
+    ]
+  },
+  {
+    "course_id": "CSC 642",
+    "skills": [
+      "user interface design"
+    ]
+  },
+  {
+    "course_id": "CSC 645",
+    "skills": [
+      "computer networks",
+      "TCP/IP",
+      "network protocols"
+    ]
+  },
+  {
+    "course_id": "CSC 652",
+    "skills": [
+      "cybersecurity",
+      "cryptography",
+      "data privacy"
+    ]
+  },
+  {
+    "course_id": "CSC 665",
+    "skills": [
+      "artificial intelligence",
+      "machine learning"
+    ]
+  },
+  {
+    "course_id": "CSC 667",
+    "skills": [
+      "web development",
+      "databases"
+    ]
+  },
+  {
+    "course_id": "CSC 671",
+    "skills": [
+      "deep learning",
+      "neural networks",
+      "machine learning"
+    ]
+  },
+  {
+    "course_id": "CSC 675",
+    "skills": [
+      "databases",
+      "SQL",
+      "database design"
+    ]
+  },
+  {
+    "course_id": "CSC 680",
+    "skills": [
+      "mobile development",
+      "user interface design"
+    ]
+  }
+]

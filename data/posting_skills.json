@@ -1,0 +1,97 @@
+[
+  {
+    "role": "Machine Learning Engineer",
+    "skills": [
+      "Python",
+      "machine learning",
+      "deep learning",
+      "neural networks",
+      "data structures",
+      "algorithms",
+      "SQL",
+      "Git",
+      "natural language processing",
+      "AWS"
+    ]
+  },
+  {
+    "role": "Full-Stack Software Engineer",
+    "skills": [
+      "React",
+      "Node.js",
+      "JavaScript",
+      "HTML",
+      "CSS",
+      "SQL",
+      "databases",
+      "database design",
+      "web development",
+      "object-oriented programming",
+      "Git",
+      "user interface design",
+      "AWS",
+      "Google Cloud"
+    ]
+  },
+  {
+    "role": "Security Engineer",
+    "skills": [
+      "cybersecurity",
+      "Linux",
+      "computer networks",
+      "TCP/IP",
+      "network protocols",
+      "cryptography",
+      "Python",
+      "operating systems",
+      "data privacy",
+      "AWS"
+    ]
+  },
+  {
+    "role": "Data Engineer",
+    "skills": [
+      "ETL pipelines",
+      "Apache Airflow",
+      "Apache Spark",
+      "database design",
+      "SQL",
+      "databases",
+      "Python",
+      "Java",
+      "distributed systems",
+      "AWS",
+      "Azure",
+      "Google Cloud",
+      "version control",
+      "Git",
+      "machine learning"
+    ]
+  },
+  {
+    "role": "Mobile Developer",
+    "skills": [
+      "mobile development",
+      "user interface design",
+      "object-oriented programming",
+      "Git",
+      "databases"
+    ]
+  },
+  {
+    "role": "Systems Software Engineer",
+    "skills": [
+      "C",
+      "C++",
+      "Linux",
+      "operating systems",
+      "distributed systems",
+      "data structures",
+      "algorithms",
+      "TCP/IP",
+      "computer networks",
+      "Git",
+      "software engineering"
+    ]
+  }
+]
