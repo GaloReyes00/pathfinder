@@ -77,3 +77,54 @@ def test_profile_is_well_formed(profile):
     assert isinstance(profile.get("semesters"), int) and profile["semesters"] > 0
     # Completed courses may be outside the dataset (for example a transfer equivalent), so only the type is checked.
     assert all(isinstance(c, str) for c in profile["completed"])
+
+
+# --- job postings and hand labels ------------------------------------------------
+
+def _load(name):
+    path = DATA / name
+    return json.loads(path.read_text()) if path.exists() and path.read_text().strip() else []
+
+
+POSTINGS = _load("job_postings.json")
+POSTING_SKILLS = _load("posting_skills.json")
+COURSE_SKILLS = _load("course_skills.json")
+
+
+def _vocabulary():
+    """The skill names the labels are allowed to use (data/README.md: labels come from SKILL_VOCABULARY)."""
+    skills = pytest.importorskip("pathfinder.skills")
+    if not hasattr(skills, "SKILL_VOCABULARY"):
+        pytest.skip("pathfinder/skills.py has no SKILL_VOCABULARY list")
+    return {skill.lower() for skill in skills.SKILL_VOCABULARY}
+
+
+@pytest.mark.skipif(not POSTINGS, reason="data/job_postings.json is not there yet")
+def test_every_target_role_has_exactly_one_job_posting():
+    roles = [posting["role"].strip().lower() for posting in POSTINGS]
+    assert len(roles) == len(set(roles)), "two postings share a role"
+    assert all(posting["text"].strip() for posting in POSTINGS)
+    wanted = {profile["target_role"].strip().lower() for profile in PROFILES}
+    assert wanted - set(roles) == set(), "these target roles have no posting, so the evaluation falls back to interests"
+
+
+@pytest.mark.skipif(not (POSTINGS and POSTING_SKILLS), reason="postings or their hand labels are not there yet")
+def test_posting_labels_match_the_postings_and_the_skill_vocabulary():
+    posted = {posting["role"].strip().lower() for posting in POSTINGS}
+    labeled = {item["role"].strip().lower() for item in POSTING_SKILLS}
+    assert posted == labeled, "data/posting_skills.json and data/job_postings.json list different roles"
+    vocabulary = _vocabulary()
+    unknown = sorted({skill for item in POSTING_SKILLS for skill in item["skills"] if skill.lower() not in vocabulary})
+    assert unknown == [], "labels outside SKILL_VOCABULARY can never be extracted, so recall could not reach 100%"
+    assert all(item["skills"] for item in POSTING_SKILLS), "a posting has no labeled skills"
+
+
+@pytest.mark.skipif(not COURSE_SKILLS, reason="data/course_skills.json is not there yet")
+def test_course_labels_use_known_courses_and_the_skill_vocabulary():
+    ids = [normalize_id(item["course_id"]) for item in COURSE_SKILLS]
+    assert len(ids) == len(set(ids)), "a course is labeled twice"
+    assert set(ids) - set(COURSES) == set(), "labels for courses that are not in data/courses.json"
+    assert set(COURSES) - set(ids) == set(), "courses without a label entry (use an empty list if none apply)"
+    vocabulary = _vocabulary()
+    unknown = sorted({skill for item in COURSE_SKILLS for skill in item["skills"] if skill.lower() not in vocabulary})
+    assert unknown == [], "course labels outside SKILL_VOCABULARY can never match a posting label"

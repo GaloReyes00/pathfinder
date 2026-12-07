@@ -1,0 +1,8 @@
+role,gold,extracted,correct,precision,recall,f1,missed,extra
+Machine Learning Engineer,10,7,7,1.0,0.7,0.8235,deep learning; natural language processing; neural networks,
+Full-Stack Software Engineer,14,9,9,1.0,0.6429,0.7826,database design; databases; object-oriented programming; user interface design; web development,
+Security Engineer,10,6,6,1.0,0.6,0.75,computer networks; data privacy; network protocols; operating systems,
+Data Engineer,15,14,14,1.0,0.9333,0.9655,database design,
+Mobile Developer,5,3,2,0.6667,0.4,0.5,databases; mobile development; user interface design,React
+Systems Software Engineer,11,7,7,1.0,0.6364,0.7778,computer networks; distributed systems; operating systems; software engineering,
+ALL,65,46,45,0.9783,0.6923,0.8108,,

@@ -1,15 +1,26 @@
 """Evaluation for PathFinder: how valid and how career-relevant are the plans?
 
 For every student profile it builds a plan with PathFinder and, once pathfinder/baseline.py has a
-baseline_plan() function, with the LLM-only baseline too. Each plan gets two measurements:
+baseline_plan() function, with the LLM-only baseline too. Each plan gets three measurements:
 
   validity        validate_plan() violations. A plan with one or more violations is invalid.
                   A system that fails to return a usable plan at all also counts as invalid.
   skill coverage  share of the job posting's skills that at least one PLANNED course matches.
-                  (Courses the student already completed are not counted.)
+                  (Courses the student already completed are not counted.) The skills come from
+                  extract_skills() and the matches from score_courses(), the same code PathFinder
+                  uses to choose electives.
+  gold coverage   the same question answered from hand labels only: of the skills a person labeled
+                  in the posting (data/posting_skills.json), the share that a planned course teaches
+                  according to data/course_skills.json. No project code is involved in the labels,
+                  so this is the independent check.
 
 run_evaluation() returns one row per profile and system; format_summary() prints the comparison
-table; write_csv() saves the rows. Run everything with:  python eval/run_eval.py
+table; write_csv() saves the rows.
+
+extraction_scores() is a separate measurement of skill extraction on its own: precision and recall
+of extract_skills() against the hand labels for each posting.
+
+Run everything with:  python eval/run_eval.py
 """
 from __future__ import annotations
 
@@ -25,8 +36,11 @@ PATHFINDER = "pathfinder"
 LLM_ONLY = "llm_only"
 FIELDS = [
     "profile_id", "target_role", "system", "produced_plan", "valid", "violations", "violation_types",
-    "semesters", "units", "skills", "skills_covered", "skill_coverage", "covered_skills", "plan", "note",
+    "semesters", "units", "skills", "skills_covered", "skill_coverage", "covered_skills",
+    "gold_skills", "gold_covered", "gold_coverage", "plan", "note",
 ]
+EXTRACTION_FIELDS = ["role", "gold", "extracted", "correct", "precision", "recall", "f1", "missed", "extra"]
+ALL = "ALL"
 
 
 def _read_json(path, default):
@@ -48,6 +62,26 @@ def load_postings(path=None):
     """
     postings = _read_json(path or DATA_DIR / "job_postings.json", [])
     return {item["role"].strip().lower(): item["text"] for item in postings}
+
+
+def load_gold_skills(path=None):
+    """Hand-labeled skills for each job posting, from data/posting_skills.json, as {role: [skills]}.
+
+    File format: [{"role": "Data Engineer", "skills": ["SQL", "Python"]}, ...]
+    Returns {} while that file does not exist.
+    """
+    labels = _read_json(path or DATA_DIR / "posting_skills.json", [])
+    return {item["role"].strip(): list(item["skills"]) for item in labels}
+
+
+def load_course_skills(path=None):
+    """Hand-labeled skills each course teaches, from data/course_skills.json, as {course id: [skills]}.
+
+    File format: [{"course_id": "CSC 620", "skills": ["natural language processing"]}, ...]
+    Returns {} while that file does not exist.
+    """
+    labels = _read_json(path or DATA_DIR / "course_skills.json", [])
+    return {normalize_id(item["course_id"]): list(item["skills"]) for item in labels}
 
 
 def posting_for(profile, postings):
@@ -77,23 +111,49 @@ def skill_coverage(plan, skills, score, threshold=0.0):
     return covered, (len(covered) / len(skills) if skills else 0.0)
 
 
+def gold_coverage(plan, gold_skills, course_skills):
+    """Return (covered_skills, coverage between 0 and 1), judged by hand labels only.
+
+    gold_skills    the skills a person labeled in the job posting
+    course_skills  {course id: [skills a person labeled that course as teaching]}
+    A skill is covered when at least one planned course is labeled as teaching it. Skill names are
+    compared ignoring case.
+    """
+    taught = {
+        skill.lower()
+        for semester in plan for course in semester
+        for skill in course_skills.get(normalize_id(course), [])
+    }
+    covered = [skill for skill in gold_skills if skill.lower() in taught]
+    return covered, (len(covered) / len(gold_skills) if gold_skills else 0.0)
+
+
 def _well_formed(plan):
     return isinstance(plan, list) and all(
         isinstance(semester, list) and all(isinstance(course, str) for course in semester) for semester in plan
     )
 
 
-def _row(profile, system, plan, skills, score, courses, requirements, failure=None, note=""):
+def _row(profile, system, plan, skills, score, courses, requirements, failure=None, note="",
+         gold=None, course_skills=None):
+    """One result row. `gold` is the posting's hand-labeled skills, or None when it has no labels."""
+    labeled = gold is not None
     row = {
         "profile_id": profile.get("id", ""), "target_role": profile.get("target_role", ""), "system": system,
         "produced_plan": failure is None, "valid": False, "violations": 0, "violation_types": failure or "",
         "semesters": 0, "units": 0, "skills": len(skills), "skills_covered": 0, "skill_coverage": 0.0,
-        "covered_skills": "", "plan": "", "note": note,
+        "covered_skills": "",
+        "gold_skills": len(gold) if labeled else "", "gold_covered": 0 if labeled else "",
+        "gold_coverage": 0.0 if labeled else "",
+        "plan": "", "note": note,
     }
     if failure is not None:
         return row
     problems = validate_plan(plan, profile, courses=courses, requirements=requirements)
     covered, coverage = skill_coverage(plan, skills, score)
+    if labeled:
+        gold_hits, gold_share = gold_coverage(plan, gold, course_skills or {})
+        row.update({"gold_covered": len(gold_hits), "gold_coverage": round(gold_share, 4)})
     known = courses if courses is not None else load_courses()
     known = {normalize_id(k): v for k, v in known.items()} if isinstance(known, dict) else {
         normalize_id(c["id"]): c for c in known}
@@ -121,7 +181,7 @@ def find_baseline():
 
 
 def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, score=None,
-                   courses=None, requirements=None):
+                   courses=None, requirements=None, gold=None, course_skills=None):
     """Evaluate every profile. Returns a list of rows (dicts with the keys in FIELDS).
 
     profiles      list of profile dicts; defaults to data/profiles.json
@@ -131,6 +191,10 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
     extract       function job_text -> list of skills; defaults to pathfinder.skills.extract_skills
     score         function skills -> course scores; defaults to pathfinder.matching.score_courses
     courses, requirements   passed through to the planner and validator (default: files in data/)
+    gold          {role: [hand-labeled skills]}; defaults to data/posting_skills.json
+    course_skills {course id: [hand-labeled skills]}; defaults to data/course_skills.json
+
+    The gold_* columns stay empty for a profile whose target_role has no hand labels.
     """
     if extract is None:
         from pathfinder.skills import extract_skills as extract
@@ -139,6 +203,10 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
     profiles = load_profiles() if profiles is None else profiles
     postings = load_postings() if postings is None else {k.strip().lower(): v for k, v in postings.items()}
     baseline_fn = find_baseline() if baseline == "auto" else baseline
+    gold = load_gold_skills() if gold is None else gold
+    gold = {role.strip().lower(): labels for role, labels in gold.items()}
+    taught = load_course_skills() if course_skills is None else {
+        normalize_id(course_id): labels for course_id, labels in course_skills.items()}
 
     cache = {}
 
@@ -156,32 +224,37 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
         except Exception:
             skills = []
         relevance = cached_score(skills) if skills else []
+        labels = gold.get(profile.get("target_role", "").strip().lower())
+
+        def add(system, plan, failure=None, note=""):
+            rows.append(_row(profile, system, plan, skills, cached_score, courses, requirements,
+                             failure=failure, note=note, gold=labels, course_skills=taught))
 
         try:
-            plan = build_plan(profile, relevance, courses=courses, requirements=requirements)
-            rows.append(_row(profile, PATHFINDER, plan, skills, cached_score, courses, requirements))
+            add(PATHFINDER, build_plan(profile, relevance, courses=courses, requirements=requirements))
         except NoValidPlan as error:
-            rows.append(_row(profile, PATHFINDER, None, skills, cached_score, courses, requirements,
-                             failure="no_plan", note=str(error)))
+            add(PATHFINDER, None, failure="no_plan", note=str(error))
 
         if baseline_fn is None:
             continue
         try:
             plan = baseline_fn(profile, job_text)
         except Exception as error:
-            rows.append(_row(profile, LLM_ONLY, None, skills, cached_score, courses, requirements,
-                             failure="error", note=f"{type(error).__name__}: {error}"))
+            add(LLM_ONLY, None, failure="error", note=f"{type(error).__name__}: {error}")
             continue
         if not _well_formed(plan):
-            rows.append(_row(profile, LLM_ONLY, None, skills, cached_score, courses, requirements,
-                             failure="malformed_output", note="baseline did not return a list of semesters"))
+            add(LLM_ONLY, None, failure="malformed_output", note="baseline did not return a list of semesters")
             continue
-        rows.append(_row(profile, LLM_ONLY, plan, skills, cached_score, courses, requirements))
+        add(LLM_ONLY, plan)
     return rows
 
 
 def summarize(rows):
-    """Per system: number of profiles, invalid plans (count and %), average violations and coverage."""
+    """Per system: number of profiles, invalid plans (count and %), average violations and coverage.
+
+    "avg_gold_coverage_pct" is included only when at least one of the system's rows has hand labels,
+    and it averages over those rows.
+    """
     summary = {}
     for system in (PATHFINDER, LLM_ONLY):
         mine = [row for row in rows if row["system"] == system]
@@ -195,19 +268,31 @@ def summarize(rows):
             "avg_violations": round(sum(row["violations"] for row in mine) / len(mine), 2),
             "avg_skill_coverage_pct": round(100 * sum(row["skill_coverage"] for row in mine) / len(mine), 1),
         }
+        labeled = [row["gold_coverage"] for row in mine if row.get("gold_coverage", "") != ""]
+        if labeled:
+            summary[system]["avg_gold_coverage_pct"] = round(100 * sum(labeled) / len(labeled), 1)
     return summary
 
 
 def format_summary(rows):
-    """The comparison table as text, for the terminal, the notebook, and the report."""
+    """The comparison table as text, for the terminal, the notebook, and the report.
+
+    The "Avg gold coverage" column appears only when the evaluated postings have hand labels.
+    """
     summary = summarize(rows)
-    lines = [f"{'System':<12}{'Profiles':>9}{'Invalid plans':>16}{'Avg violations':>16}{'Avg skill coverage':>20}"]
+    with_gold = any("avg_gold_coverage_pct" in stats for stats in summary.values())
+    header = f"{'System':<12}{'Profiles':>9}{'Invalid plans':>16}{'Avg violations':>16}{'Avg skill coverage':>20}"
+    lines = [header + (f"{'Avg gold coverage':>19}" if with_gold else "")]
     for system, stats in summary.items():
         invalid = f"{stats['invalid_plans']} ({stats['invalid_plans_pct']:g}%)"
-        lines.append(
+        line = (
             f"{system:<12}{stats['profiles']:>9}{invalid:>16}{stats['avg_violations']:>16g}"
             f"{str(stats['avg_skill_coverage_pct']) + '%':>20}"
         )
+        if with_gold:
+            gold_pct = stats.get("avg_gold_coverage_pct")
+            line += f"{'-' if gold_pct is None else str(gold_pct) + '%':>19}"
+        lines.append(line)
     if not summary:
         lines.append("(no profiles to evaluate)")
     elif LLM_ONLY not in summary:
@@ -215,12 +300,80 @@ def format_summary(rows):
     return "\n".join(lines)
 
 
-def write_csv(rows, path):
-    """Save the evaluation rows as a CSV file."""
+def extraction_scores(extract=None, postings=None, gold=None):
+    """Score skill extraction against the hand labels. One row per posting, then an ALL row.
+
+    extract    function job_text -> list of skills; defaults to pathfinder.skills.extract_skills
+    postings   {role: posting text}; defaults to data/job_postings.json
+    gold       {role: [hand-labeled skills]}; defaults to data/posting_skills.json
+
+    precision  of the skills that were extracted, the share that a person also labeled
+    recall     of the skills a person labeled, the share that was extracted
+    f1         the usual combination of the two: 2 * precision * recall / (precision + recall)
+
+    Skill names are compared ignoring case. The ALL row adds up the counts of every posting before
+    dividing (a micro average). A posting without hand labels is skipped, and an extractor that
+    raises an error on a posting counts as having found nothing. Returns [] when nothing can be scored.
+    """
+    if extract is None:
+        from pathfinder.skills import extract_skills as extract
+    postings = load_postings() if postings is None else postings
+    postings = {role.strip().lower(): text for role, text in postings.items()}
+    gold = load_gold_skills() if gold is None else gold
+
+    def score_row(role, n_gold, n_found, n_correct, missed="", extra=""):
+        precision = n_correct / n_found if n_found else 0.0
+        recall = n_correct / n_gold if n_gold else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        return {
+            "role": role, "gold": n_gold, "extracted": n_found, "correct": n_correct,
+            "precision": round(precision, 4), "recall": round(recall, 4), "f1": round(f1, 4),
+            "missed": missed, "extra": extra,
+        }
+
+    rows = []
+    for role, labels in gold.items():
+        text = postings.get(role.strip().lower())
+        if not text:
+            continue
+        try:
+            found = {skill.lower(): skill for skill in extract(text)}
+        except Exception:
+            found = {}
+        wanted = {skill.lower(): skill for skill in labels}
+        rows.append(score_row(
+            role, len(wanted), len(found), len(wanted.keys() & found.keys()),
+            missed="; ".join(sorted(wanted[key] for key in wanted.keys() - found.keys())),
+            extra="; ".join(sorted(found[key] for key in found.keys() - wanted.keys())),
+        ))
+    if rows:
+        rows.append(score_row(ALL, *(sum(row[key] for row in rows) for key in ("gold", "extracted", "correct"))))
+    return rows
+
+
+def format_extraction(scores):
+    """The skill-extraction table as text, for the terminal, the notebook, and the report."""
+    if not scores:
+        return "Skill extraction: not scored yet (needs data/job_postings.json and data/posting_skills.json)"
+    width = max(len(row["role"]) for row in scores) + 2
+    lines = [
+        "Skill extraction compared with the hand labels",
+        f"{'Posting':<{width}}{'Labeled':>8}{'Extracted':>11}{'Correct':>9}{'Precision':>11}{'Recall':>8}{'F1':>7}",
+    ]
+    for row in scores:
+        lines.append(
+            f"{row['role']:<{width}}{row['gold']:>8}{row['extracted']:>11}{row['correct']:>9}"
+            f"{row['precision']:>11.0%}{row['recall']:>8.0%}{row['f1']:>7.2f}"
+        )
+    return "\n".join(lines)
+
+
+def write_csv(rows, path, fields=None):
+    """Save rows as a CSV file. `fields` defaults to the evaluation columns in FIELDS."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
+        writer = csv.DictWriter(handle, fieldnames=fields or FIELDS)
         writer.writeheader()
         writer.writerows(rows)
     return path
