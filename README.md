@@ -20,7 +20,8 @@ every plan is checked against the degree rules before it is shown.
 The planner treats the degree rules as hard constraints: prerequisites in an earlier semester,
 corequisites in the same semester or earlier, the student's unit limit per semester, every required
 course, and enough elective units. Among the plans that satisfy all of them, it picks the one with
-the most job-relevant electives, then the fewest semesters.
+the most job-relevant electives, then the fewest semesters. Remaining ties go to the lower course
+number, so the same student and job posting get the same plan on every machine.
 
 A plan is a list of semesters, for example `[["CSC 101", "MATH 226"], ["CSC 215"]]`.
 A profile looks like `{"completed": ["CSC 101"], "max_units": 15, "semesters": 8}`.
@@ -79,7 +80,7 @@ Results on December 6, 2026 (`python eval/run_eval.py` prints the current number
 
 | System | Profiles | Invalid plans | Avg skill coverage | Avg gold coverage |
 |---|---|---|---|---|
-| PathFinder | 30 | 0 (0%) | 46.1% | 57.0% |
+| PathFinder | 30 | 0 (0%) | 46.1% | 54.3% |
 | LLM-only baseline | not evaluated yet | | | |
 
 Skill extraction against the 65 hand labels: precision 98%, recall 69%.

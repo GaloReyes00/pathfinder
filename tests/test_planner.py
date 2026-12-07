@@ -135,6 +135,46 @@ def test_plan_is_the_same_every_run():
     assert plan_for({"TEST 350": 0.5}) == plan_for({"TEST 350": 0.5})
 
 
+# --- ties ----------------------------------------------------------------------
+
+def shuffle_the_solver(monkeypatch, seed):
+    """Make the solver search in a different order, the way it does on another machine."""
+    from ortools.sat.python import cp_model
+    original = cp_model.CpSolver.solve
+
+    def solve(self, model, *args, **kwargs):
+        self.parameters.random_seed = seed
+        self.parameters.randomize_search = True
+        self.parameters.permute_variable_randomly = True
+        return original(self, model, *args, **kwargs)
+
+    monkeypatch.setattr(cp_model.CpSolver, "solve", solve)
+
+
+def test_equally_relevant_electives_go_to_the_lower_course_number():
+    assert "TEST 350" in flat(plan_for())                                    # neither is relevant
+    assert "TEST 350" in flat(plan_for({"TEST 350": 0.5, "TEST 360": 0.5}))  # both equally relevant
+
+
+def test_a_free_choice_between_prerequisites_goes_to_the_lower_course_number():
+    assert "TEST 110" in flat(plan_for())   # TEST 301 needs TEST 110 or TEST 120
+
+
+def test_relevance_still_wins_over_the_tie_break():
+    assert "TEST 360" in flat(plan_for({"TEST 360": 0.1}))
+
+
+def test_tie_break_does_not_cost_a_semester():
+    assert len(plan_for()) == 4   # TEST 101 -> 201 -> 301 -> 400 is the shortest possible plan
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_plan_does_not_depend_on_the_solver_search_order(monkeypatch, seed):
+    expected = plan_for()
+    shuffle_the_solver(monkeypatch, seed)
+    assert plan_for() == expected
+
+
 def test_format_plan_lists_each_semester_with_units():
     text = format_plan([["TEST 101", "TEST 110"], ["TEST 201"]], COURSES)
     assert text.splitlines() == [
@@ -159,6 +199,16 @@ def test_every_real_profile_gets_a_valid_plan(profile):
     plan = build_plan(profile)
     assert validate_plan(plan, profile) == []
     assert len(plan) <= profile["semesters"]
+
+
+@needs_data
+@pytest.mark.parametrize("profile", PROFILES[::6], ids=[p.get("id", "?") for p in PROFILES[::6]])
+def test_real_plan_does_not_depend_on_the_solver_search_order(monkeypatch, profile):
+    """Without a job posting every elective is equally relevant, so this is all tie-breaking."""
+    expected = build_plan(profile)
+    for seed in (1, 2):
+        shuffle_the_solver(monkeypatch, seed)
+        assert build_plan(profile) == expected
 
 
 @needs_data

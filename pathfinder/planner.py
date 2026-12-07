@@ -17,9 +17,16 @@ What it optimizes, in priority order:
   2. finishing in as few semesters as possible
   3. taking courses as early as possible
 
+Ties: when several plans are equally good on all three, the planner prefers lower course numbers
+("CSC 520" before "CSC 620") and places lower-numbered courses in earlier semesters. Without this
+the solver would return whichever tied plan its search finds first, and that differs from one
+machine to another. With it, the same input gives the same plan everywhere.
+
 Every plan is run through validate_plan() before it is returned.
 """
 from __future__ import annotations
+
+import math
 
 from ortools.sat.python import cp_model
 
@@ -30,6 +37,8 @@ DEFAULT_MAX_UNITS = 15
 RELEVANCE_SCALE = 1000    # CP-SAT needs whole numbers, so a relevance of 0.537 becomes 537
 EXTRA_COURSE_COST = 100   # a course that counts toward nothing "costs" 0.1 relevance, so it is
                           # only added when it unlocks something worth more than that
+TIE_BREAK_BITS = 50       # tie-break weights are large powers; each total stays below 2**50 so
+                          # the solver's 64-bit whole numbers never overflow
 
 
 class NoValidPlan(ValueError):
@@ -55,6 +64,11 @@ def _relevance_map(relevance):
     else:
         pairs = ((item.get("course_id"), item.get("score", 0)) for item in relevance)
     return {normalize_id(course_id): float(score or 0) for course_id, score in pairs if course_id}
+
+
+def _groups(items, size):
+    """Split a list into consecutive groups of at most `size` items."""
+    return [items[start:start + size] for start in range(0, len(items), size)]
 
 
 def _holds(model, rule, semester, done):
@@ -110,6 +124,7 @@ def build_plan(profile, relevance=None, courses=None, requirements=None, time_li
     courses       course dataset (list or dict); defaults to data/courses.json
     requirements  degree requirements dict; defaults to data/requirements.json.
                   Pass {} to ignore degree requirements and only chase relevance.
+    time_limit    seconds allowed for each solver pass (one for the goals, then a few tie-breaks)
 
     Returns a list of semesters, each a list of course ids. Raises NoValidPlan (a ValueError)
     when the requirements cannot be met within the profile's limits.
@@ -206,17 +221,57 @@ def build_plan(profile, relevance=None, courses=None, requirements=None, time_li
         objective.append(relevance_weight * value * taken[course_id])
         objective.extend(-s * take[course_id][s] for s in terms)
     objective.append(-semester_weight * last)
-    model.maximize(sum(objective))
+    goals = sum(objective)
 
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = float(time_limit)
-    solver.parameters.num_workers = 1  # one worker keeps the result the same on every run
-    status = solver.solve(model)
-    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+    def solve(target):
+        """Maximize `target`. Returns the solver holding the answer, or None when there is none."""
+        model.maximize(target)
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = float(time_limit)
+        solver.parameters.num_workers = 1  # one worker keeps the result the same on every run
+        return solver if solver.solve(model) in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None
+
+    best = solve(goals)
+    if best is None:
         raise NoValidPlan(
             f"No valid plan fits in {semesters} semesters with at most {max_units} units per semester. "
             "Try more semesters or a higher unit limit."
         )
+
+    # Tie-breaks. Several plans often reach the same best score, for example when two electives are
+    # equally relevant (or equally irrelevant) to the job. Which one the solver returns then depends
+    # on its internal search order, and that differs between machines. So the best score is kept
+    # fixed and the remaining choices are settled in a fixed order:
+    #   1. which optional courses: prefer lower course numbers ("CSC 520" before "CSC 620")
+    #   2. which semester: the lowest-numbered course as early as it can go, then the next, ...
+    # Each tie-break is one more solve that keeps everything decided before it.
+    ordered = sorted(candidates)
+    optional = [c for c in ordered if c not in required]
+    tie_breaks = []
+    # Powers of two give every different set of optional courses a different total, so one set wins.
+    for group in _groups(optional, TIE_BREAK_BITS):
+        tie_breaks.append(sum(2 ** (len(group) - 1 - i) * taken[c] for i, c in enumerate(group)))
+    # Read the courses' semester numbers as the digits of one number, lowest course number first.
+    # The smallest such number is the layout that puts the lower-numbered courses earliest.
+    base = semesters + 1
+    digits = max(1, int(TIE_BREAK_BITS * math.log(2) / math.log(base)))
+    for group in _groups(ordered, digits):
+        tie_breaks.append(-sum(
+            base ** (len(group) - 1 - i) * s * take[c][s] for i, c in enumerate(group) for s in terms
+        ))
+
+    decided = goals
+    for target in tie_breaks:
+        model.add(decided >= best.value(decided))
+        model.clear_hints()
+        for course_id in candidates:
+            for s in terms:
+                model.add_hint(take[course_id][s], best.value(take[course_id][s]))
+        better = solve(target)
+        if better is None:   # out of time: keep the answer so far, which already has the best score
+            break
+        best, decided = better, target
+    solver = best
 
     plan = [[courses[c]["id"] for c in candidates if solver.value(take[c][s])] for s in terms]
     while plan and not plan[-1]:
