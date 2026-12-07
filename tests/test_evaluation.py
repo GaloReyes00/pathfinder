@@ -15,8 +15,8 @@ pytest.importorskip("ortools")
 
 from pathfinder.evaluation import (  # noqa: E402
     ALL, EXTRACTION_FIELDS, FIELDS, LLM_ONLY, NOT_RUN, PATHFINDER, extraction_scores, format_extraction,
-    format_summary, gold_coverage, llm_extractor, load_course_skills, load_gold_skills, load_postings,
-    load_profiles, posting_for, run_evaluation, skill_coverage, summarize, write_csv,
+    format_summary, gold_coverage, llm_extractor, llm_ready, load_course_skills, load_gold_skills,
+    load_postings, load_profiles, posting_for, run_evaluation, skill_coverage, summarize, write_csv,
 )
 from pathfinder.planner import build_plan  # noqa: E402
 from pathfinder.validator import load_courses, load_requirements  # noqa: E402
@@ -279,14 +279,17 @@ def test_strict_scoring_raises_instead_of_scoring_a_failed_extractor_as_zero():
         extraction_scores(extract=no_answer, postings={"Role A": "python"}, gold={"Role A": ["Python"]}, strict=True)
 
 
-def test_llm_extractor_is_only_offered_when_a_token_is_set(monkeypatch):
-    monkeypatch.delenv("HF_TOKEN", raising=False)
-    assert llm_extractor() is None
+def test_llm_extractor_is_only_offered_when_an_llm_is_set_up(monkeypatch):
+    assert llm_ready() == "" and llm_extractor() is None
     skills = pytest.importorskip("pathfinder.skills")
     if not hasattr(skills, "_skills_from_model"):
         pytest.skip("pathfinder/skills.py has no LLM extractor")
     monkeypatch.setenv("HF_TOKEN", "hf_test")
-    assert llm_extractor() is skills._skills_from_model
+    assert "Hugging Face" in llm_ready() and llm_extractor() is skills._skills_from_model
+    monkeypatch.delenv("HF_TOKEN")
+    monkeypatch.setenv("PATHFINDER_LLM_BASE_URL", "https://api.example.com/v1")
+    monkeypatch.setenv("PATHFINDER_LLM_MODEL", "some-model")
+    assert llm_ready() == "some-model at api.example.com" and llm_extractor() is skills._skills_from_model
 
 
 def test_extraction_table_can_carry_its_own_title():
@@ -341,14 +344,14 @@ def test_command_line_script_writes_a_csv(tmp_path):
     if not _ai_modules_ready():
         pytest.skip("extract_skills / score_courses are not written yet")
     out = tmp_path / "results.csv"
-    # No token and no LLM switches here, so the test never calls a paid API and gives the same result everywhere.
-    env = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "PATHFINDER_USE_HF_LLM")}
+    # conftest.py removes every LLM variable, so this never calls a real model and gives the same result everywhere.
     result = subprocess.run(
-        [sys.executable, "eval/run_eval.py", "--out", str(out)], cwd=ROOT, capture_output=True, text=True, env=env,
+        [sys.executable, "eval/run_eval.py", "--out", str(out)], cwd=ROOT, capture_output=True, text=True,
+        env=dict(os.environ),
     )
     assert result.returncode == 0, result.stderr
     assert "pathfinder" in result.stdout
-    assert "HF_TOKEN is not set" in result.stdout
+    assert "No LLM is set up" in result.stdout
     assert "(100%)" not in result.stdout, "a baseline that could not run must not be scored as 100% invalid"
     assert len(list(csv.DictReader(open(out, newline="", encoding="utf-8")))) >= len(load_profiles())
     if load_postings() and load_gold_skills():
@@ -368,3 +371,13 @@ def test_real_postings_get_an_extraction_score_and_gold_coverage():
     assert all(0.0 <= row["precision"] <= 1.0 and 0.0 <= row["recall"] <= 1.0 for row in scores)
     rows = run_evaluation(baseline=None)
     assert all(row["gold_skills"] != "" and 0.0 <= row["gold_coverage"] <= 1.0 for row in rows)
+
+
+def test_progress_is_reported_once_per_profile():
+    seen = []
+    run_evaluation(
+        profiles=[STUDENT, dict(STUDENT, id="S2")], postings={"ML Engineer": "ml"}, baseline=None,
+        extract=fake_extract, score=fake_score, courses=COURSES, requirements=DEGREE,
+        progress=lambda done, total: seen.append((done, total)),
+    )
+    assert seen == [(1, 2), (2, 2)]

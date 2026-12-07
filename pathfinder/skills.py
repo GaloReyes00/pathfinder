@@ -83,7 +83,16 @@ def extract_skills_from_text(job_posting):
 
 
 def call_hf_chat(messages, max_tokens=400, temperature=0.1, model=None):
-    """Call a Hugging Face chat model using HF_TOKEN from the environment."""
+    """Call a chat model.
+
+    If PATHFINDER_LLM_BASE_URL is set, the call goes to that OpenAI-compatible API (see
+    pathfinder/llm.py); this is the free route, for example Groq. Otherwise it calls a Hugging Face
+    model using HF_TOKEN from the environment, which needs paid Inference Providers credits.
+    """
+    from pathfinder import llm
+    if llm.configured():
+        return llm.chat(messages, max_tokens=max_tokens, temperature=temperature, model=model)
+
     token = os.getenv("HF_TOKEN")
     if not token:
         raise RuntimeError("HF_TOKEN is not set. Add it as a Colab secret or environment variable.")

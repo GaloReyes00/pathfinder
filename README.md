@@ -50,18 +50,25 @@ pip install -r requirements.txt
 | Run the tests | `python -m pytest -q` |
 | Run the evaluation | `python eval/run_eval.py` |
 
-**The LLM parts** (the LLM-only baseline, LLM skill extraction, LLM-written explanations) call a
-Hugging Face model and need a token. Everything else runs without one.
+**The LLM parts** (the LLM-only baseline, LLM skill extraction, LLM-written explanations) need a
+model to call. Everything else runs without one. The free route is any OpenAI-compatible API, for
+example Groq's free plan:
 
 ```bash
-export HF_TOKEN=hf_...            # a Hugging Face token that may call Inference Providers
+export PATHFINDER_LLM_BASE_URL=https://api.groq.com/openai/v1
+read -s PATHFINDER_LLM_API_KEY && export PATHFINDER_LLM_API_KEY   # paste the key; nothing is shown
+python eval/check_llm.py          # lists the model names and tests the setup
+export PATHFINDER_LLM_MODEL=...   # one of the listed names
 python eval/run_eval.py           # now also runs the baseline and scores the LLM extractor
 export PATHFINDER_USE_HF_LLM=1    # optional: the app and pipeline use the LLM extractor and explanations
 ```
 
-Without a token the evaluation skips the LLM parts and says so. It never scores a model that could
-not be reached as a failed plan. Keep tokens out of the repo: use an environment variable or Colab
-Secrets.
+Hugging Face also works (`export HF_TOKEN=hf_...`), but its Inference Providers answer free accounts
+with "402 Payment Required" until credits are bought.
+
+Without a model set up, the evaluation skips the LLM parts and says so. It never scores a model that
+could not be reached as a failed plan. Keep keys out of the repo: use an environment variable or
+Colab Secrets.
 
 ## What is in the repo
 
@@ -74,8 +81,10 @@ Secrets.
 | `pathfinder/matching.py` | Course relevance scores from course skill labels, keywords and sentence embeddings |
 | `pathfinder/explain.py` | Explanations for the chosen courses: templates, or LLM-written when switched on |
 | `pathfinder/baseline.py` | LLM-only baseline: a language model writes the whole plan with no solver |
+| `pathfinder/llm.py` | Calls a chat model through any OpenAI-compatible API, with retries on rate limits |
 | `pathfinder/evaluation.py` | Evaluation metrics |
 | `eval/run_eval.py` | Runs the evaluation and writes the CSV files in `eval/` |
+| `eval/check_llm.py` | Checks the LLM setup before a long run |
 | `data/` | Courses, degree requirements, student profiles, job postings, hand labels. See [data/README.md](data/README.md) |
 | `tests/` | Automated tests |
 | `PathFinder.ipynb` | Colab notebook that runs every stage |
@@ -95,14 +104,57 @@ students each) against the job posting for that student's target role.
 `python eval/run_eval.py` prints the current tables and writes them to `eval/results.csv`,
 `eval/skill_extraction.csv` and, with a token, `eval/skill_extraction_llm.csv`.
 
-Every PathFinder plan in the evaluation is valid: 0 rule violations across the 30 profiles. That is
-the one result that does not depend on any setting below.
+### Results (December 7, 2026)
 
-How to read the other numbers:
+One run on a MacBook Air with sentence embeddings on. The LLM-only baseline is `openai/gpt-oss-120b`
+called through Groq's free API (temperature 0.1, low reasoning effort). It gets the same student
+profile, job posting, course catalog and degree requirements, and writes the whole plan.
 
-- **The baseline row needs a real model run.** A baseline call that got no answer (no token, a
-  network error, a rate limit) is marked `not_run` and left out. Only a model answer that is not a
-  usable plan counts as an invalid plan.
+| | PathFinder | LLM alone |
+|---|---|---|
+| Students evaluated | 30 | 29 |
+| Plans that break a rule | 0 (0%) | 21 (72%) |
+| Rule violations per plan | 0 | 1.55 (most: 6) |
+| Skill coverage | 65.2% | 64.5% |
+| Gold coverage | 62.6% | 62.3% |
+| Semesters planned | 4.17 | 4.83 |
+
+Every PathFinder plan is valid: 0 rule violations across the 30 profiles. That is the one result
+that does not depend on any setting below.
+
+What the LLM alone got wrong:
+
+- **Prerequisite order.** Its 21 invalid plans hold 45 violations: 39 prerequisite, 4 too few
+  elective units, 1 over the unit limit, 1 course the student had already finished. 37 of the 39
+  prerequisite violations put a course in the same semester as its prerequisite (for example CSC 415
+  next to CSC 340), although the prompt says prerequisites must be completed in an earlier semester.
+- **Longer plans fail more.** All 11 students with fewer than 9 finished courses got an invalid plan.
+  Of the 18 students with 9 or more, 8 got a valid one.
+- **Valid plans are longer.** The 8 valid LLM plans take 3.4 semesters on average. PathFinder's plans
+  for the same 8 students take 2.6.
+- **Coverage is about the same.** The LLM picks job-relevant courses about as well as PathFinder; it
+  loses on the rules.
+
+One student (P21) is left out of the LLM column: the model used its whole answer budget and returned
+no answer. On the other 29 students PathFinder's skill coverage is 66.0% and its gold coverage 63.6%.
+
+Skill extraction, compared with the 65 hand-labeled skills in the six postings:
+
+| Extractor | Precision | Recall |
+|---|---|---|
+| Keyword list, first version | 98% | 69% |
+| Keyword list, extended on December 7 with phrases from these postings | 98% | 100% |
+| LLM (`gpt-oss-120b`), answer mapped onto the 42 skill names | 100% | 60% |
+
+The LLM extractor's recall ranges from 30% (Security Engineer) to 71% (Full-Stack Software Engineer).
+
+How to read the numbers:
+
+- **This is one run of one model.** LLM answers vary between runs, and another model may do better
+  or worse. The per-student rows are in `eval/results.csv`.
+- **A baseline call with no answer is not a failed plan.** A call that got no answer (no token, a
+  network error, a rate limit, an empty reply) is marked `not_run` and left out. Only a model answer
+  that is not a usable plan counts as an invalid plan.
 - **Keyword extraction scores on these six postings are not a held-out result.** The first keyword
   list scored 98% precision and 69% recall. On December 7 the list was extended with phrases taken
   from the same six postings, which raises recall on them to 100%. That says nothing about new

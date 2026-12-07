@@ -187,7 +187,7 @@ def find_baseline():
 
 
 def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, score=None,
-                   courses=None, requirements=None, gold=None, course_skills=None):
+                   courses=None, requirements=None, gold=None, course_skills=None, progress=None):
     """Evaluate every profile. Returns a list of rows (dicts with the keys in FIELDS).
 
     profiles      list of profile dicts; defaults to data/profiles.json
@@ -199,6 +199,7 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
     courses, requirements   passed through to the planner and validator (default: files in data/)
     gold          {role: [hand-labeled skills]}; defaults to data/posting_skills.json
     course_skills {course id: [hand-labeled skills]}; defaults to data/course_skills.json
+    progress      optional function (done, total) called after each profile, for long LLM runs
 
     The gold_* columns stay empty for a profile whose target_role has no hand labels.
     """
@@ -223,7 +224,9 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
         return cache[key]
 
     rows = []
-    for profile in profiles:
+    for number, profile in enumerate(profiles, start=1):
+        if progress and number > 1:
+            progress(number - 1, len(profiles))
         job_text = posting_for(profile, postings)
         try:
             skills = list(extract(job_text))
@@ -255,6 +258,8 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
             add(LLM_ONLY, None, failure="malformed_output", note="baseline did not return a list of semesters")
             continue
         add(LLM_ONLY, plan)
+    if progress and profiles:
+        progress(len(profiles), len(profiles))
     return rows
 
 
@@ -334,15 +339,31 @@ def llm_extractor():
 
     extract_skills() quietly falls back to the keyword list when the model fails, so scoring it
     would mix the two. This returns pathfinder.skills._skills_from_model instead, and only when an
-    HF_TOKEN is set in the environment.
+    LLM is set up (see llm_ready()).
     """
-    import os
     try:
         from pathfinder import skills
     except Exception:
         return None
     extract = getattr(skills, "_skills_from_model", None)
-    return extract if callable(extract) and os.getenv("HF_TOKEN") else None
+    return extract if callable(extract) and llm_ready() else None
+
+
+def llm_ready():
+    """A short description of the LLM the baseline and LLM extraction will call, or "" when none is set up.
+
+    Either PATHFINDER_LLM_BASE_URL (any OpenAI-compatible API, see pathfinder/llm.py) or HF_TOKEN.
+    """
+    import os
+    try:
+        from pathfinder import llm
+        if llm.configured():
+            return llm.describe()
+    except Exception:
+        pass
+    if os.getenv("HF_TOKEN"):
+        return os.getenv("HF_MODEL", "meta-llama/Llama-3.1-8B-Instruct") + " at Hugging Face"
+    return ""
 
 
 def extraction_scores(extract=None, postings=None, gold=None, strict=False):

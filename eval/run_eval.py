@@ -5,13 +5,17 @@ From the repo root:
                                             # and eval/skill_extraction.csv
     python eval/run_eval.py --out my.csv    # write somewhere else (the other CSVs go next to it)
 
-The LLM parts need a Hugging Face token. Without one they are skipped, not scored as failures:
-    export HF_TOKEN=hf_...                  # then run the command above
-With a token it also runs the LLM-only baseline for every profile and scores the LLM skill
+The LLM parts need a model to call. Without one they are skipped, not scored as failures.
+Free route, any OpenAI-compatible API such as Groq (see pathfinder/llm.py):
+    export PATHFINDER_LLM_BASE_URL=https://api.groq.com/openai/v1
+    export PATHFINDER_LLM_MODEL=...         # python eval/check_llm.py lists the names
+    read -s PATHFINDER_LLM_API_KEY && export PATHFINDER_LLM_API_KEY
+Or Hugging Face, which needs paid Inference Providers credits:
+    export HF_TOKEN=hf_...
+With a model set up it also runs the LLM-only baseline for every profile and scores the LLM skill
 extractor on its own (eval/skill_extraction_llm.csv).
 """
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -19,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pathfinder.evaluation import (  # noqa: E402
-    EXTRACTION_FIELDS, extraction_scores, format_extraction, format_summary, llm_extractor,
+    EXTRACTION_FIELDS, extraction_scores, format_extraction, format_summary, llm_extractor, llm_ready,
     run_evaluation, write_csv,
 )
 
@@ -30,10 +34,16 @@ def main():
     args = parser.parse_args()
     out = Path(args.out)
 
-    if not os.getenv("HF_TOKEN"):
-        print("HF_TOKEN is not set: the LLM-only baseline and LLM skill extraction are skipped.\n")
+    model = llm_ready()
+    if model:
+        print(f"LLM for the baseline and LLM extraction: {model}\n", flush=True)
+    else:
+        print("No LLM is set up: the LLM-only baseline and LLM skill extraction are skipped.\n", flush=True)
 
-    rows = run_evaluation()
+    def progress(done, total):   # an LLM run takes minutes, so show that it is moving
+        print(f"[eval] {done} of {total} profiles done", file=sys.stderr, flush=True)
+
+    rows = run_evaluation(progress=progress if model else None)
     path = write_csv(rows, out)
     print(format_summary(rows))
     print(f"\nSaved {len(rows)} rows to {path}")
