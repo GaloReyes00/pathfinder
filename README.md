@@ -28,7 +28,10 @@ A profile looks like `{"completed": ["CSC 101"], "max_units": 15, "semesters": 8
 
 ## Run it
 
-**In the browser, no install:** open the notebook in
+**Live app:** <https://pathfinder-sfsu.streamlit.app>. Pick an example student, paste a job posting,
+and click *Build my plan*.
+
+**Notebook, no install:** open the notebook in
 [Google Colab](https://colab.research.google.com/github/GaloReyes00/pathfinder/blob/main/PathFinder.ipynb)
 and choose *Runtime > Run all*. It clones this repo and runs each stage.
 
