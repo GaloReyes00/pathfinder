@@ -45,10 +45,14 @@ def matched_skills_by_course(scores):
     """{course id: [skills it matches]} from score_courses() output, when that detail is available."""
     if not isinstance(scores, list):
         return {}
-    return {
-        normalize_id(item["course_id"]): list(item.get("matched_skills") or [])
-        for item in scores if isinstance(item, dict) and item.get("course_id")
-    }
+    result = {}
+    for item in scores:
+        if not isinstance(item, dict) or not item.get("course_id"):
+            continue
+        direct = list(item.get("matched_skills") or [])
+        related = [skill + " (related)" for skill in item.get("related_matches") or []]
+        result[normalize_id(item["course_id"])] = direct + related
+    return result
 
 
 def build_result(profile, posting, courses, requirements):
@@ -58,10 +62,17 @@ def build_result(profile, posting, courses, requirements):
     try:
         plan = build_plan(profile, scores, courses=courses, requirements=requirements)
     except NoValidPlan as error:
-        return {"error": str(error), "skills": skills}
+        return {"error": str(error), "skills": skills, "profile": profile}
     problems = validate_plan(plan, profile, courses=courses, requirements=requirements)
     covered, _ = skill_coverage(plan, skills, score_courses)
-    return {"plan": plan, "problems": problems, "skills": skills, "scores": scores, "covered": covered}
+    return {
+        "plan": plan,
+        "problems": problems,
+        "skills": skills,
+        "scores": scores,
+        "covered": covered,
+        "profile": profile,
+    }
 
 
 st.set_page_config(page_title="PathFinder", layout="wide")
@@ -164,13 +175,18 @@ for number, semester in enumerate(plan, start=1):
         })
     st.dataframe(rows, hide_index=True)
 
-chosen_electives = [c for semester in plan for c in semester if normalize_id(c) in elective_ids]
-if chosen_electives:
-    st.subheader("Why these electives")
+planned_courses = [course_id for semester in plan for course_id in semester]
+if planned_courses:
+    st.subheader("Why these courses")
     try:
-        for item in explain_plan(chosen_electives, skill_scores=result["scores"]):
-            st.write(f"- {item['explanation']}")
-    except Exception:  # the explanation module is still changing; the plan itself is unaffected
+        explanations = explain_plan(
+            planned_courses,
+            profile=result.get("profile"),
+            skill_scores=result["scores"],
+        )
+        for item in explanations:
+            st.write(f"- **{item['course_id']} - {item['title']}:** {item['explanation']}")
+    except Exception:  # the plan itself remains available if explanations fail
         st.info("Explanations are not available right now.")
 
 st.caption(

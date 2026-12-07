@@ -2,3 +2,4 @@ ortools
 pytest
 streamlit
 sentence-transformers
+huggingface_hub
