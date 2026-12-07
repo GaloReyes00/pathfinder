@@ -4,6 +4,7 @@ Most tests use the made-up TEST courses plus tiny stand-ins for skill extraction
 scoring, so they do not depend on the AI modules. The last tests run on the real data.
 """
 import csv
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,9 +14,9 @@ import pytest
 pytest.importorskip("ortools")
 
 from pathfinder.evaluation import (  # noqa: E402
-    ALL, EXTRACTION_FIELDS, FIELDS, LLM_ONLY, PATHFINDER, extraction_scores, format_extraction,
-    format_summary, gold_coverage, load_course_skills, load_gold_skills, load_postings, load_profiles,
-    posting_for, run_evaluation, skill_coverage, summarize, write_csv,
+    ALL, EXTRACTION_FIELDS, FIELDS, LLM_ONLY, NOT_RUN, PATHFINDER, extraction_scores, format_extraction,
+    format_summary, gold_coverage, llm_extractor, load_course_skills, load_gold_skills, load_postings,
+    load_profiles, posting_for, run_evaluation, skill_coverage, summarize, write_csv,
 )
 from pathfinder.planner import build_plan  # noqa: E402
 from pathfinder.validator import load_courses, load_requirements  # noqa: E402
@@ -105,17 +106,49 @@ def test_baseline_with_broken_rules_is_reported_invalid():
     assert row["covered_skills"] == "ml"  # coverage is still measured for an invalid plan
 
 
-def test_baseline_that_crashes_counts_as_invalid():
-    def crash(profile, text):
-        raise RuntimeError("model unavailable")
-    row = next(r for r in evaluate(baseline=crash) if r["system"] == LLM_ONLY)
-    assert row["produced_plan"] is False and row["valid"] is False and row["violation_types"] == "error"
-    assert "model unavailable" in row["note"]
+def test_baseline_that_never_answers_is_left_out_of_the_comparison():
+    """No token, no network, a rate limit: that says nothing about the model, so it is not a failed plan."""
+    def no_answer(profile, text):
+        raise RuntimeError("HF_TOKEN is not set.")
+    rows = evaluate(baseline=no_answer)
+    row = next(r for r in rows if r["system"] == LLM_ONLY)
+    assert row["produced_plan"] is False and row["violation_types"] == NOT_RUN
+    assert "HF_TOKEN is not set" in row["note"]
+    assert summarize(rows)[LLM_ONLY] == {"profiles": 0, "not_run": 1, "reason": "RuntimeError: HF_TOKEN is not set."}
+    text = format_summary(rows)
+    assert "not evaluated" in text and "HF_TOKEN is not set" in text and "100%" not in text
+
+
+def test_baseline_with_an_unusable_answer_counts_as_invalid():
+    """The model answered, but not with a plan (baseline.py raises ValueError): that is the model's failure."""
+    def bad_answer(profile, text):
+        raise ValueError("The baseline model did not return a JSON list of semesters.")
+    rows = evaluate(baseline=bad_answer)
+    row = next(r for r in rows if r["system"] == LLM_ONLY)
+    assert row["produced_plan"] is False and row["valid"] is False and row["violation_types"] == "malformed_output"
+    assert summarize(rows)[LLM_ONLY]["invalid_plans_pct"] == 100.0
 
 
 def test_baseline_with_malformed_output_counts_as_invalid():
     row = next(r for r in evaluate(baseline=lambda profile, text: "TEST 101, TEST 201") if r["system"] == LLM_ONLY)
     assert row["produced_plan"] is False and row["violation_types"] == "malformed_output"
+
+
+def test_profiles_the_baseline_missed_are_counted_separately():
+    second = dict(STUDENT, id="S2")
+
+    def flaky(profile, text):
+        if profile["id"] == "S2":
+            raise ConnectionError("rate limit")
+        return [["TEST 400"]]
+    rows = run_evaluation(
+        profiles=[STUDENT, second], postings={"ML Engineer": "ml, cloud"}, baseline=flaky,
+        extract=fake_extract, score=fake_score, courses=COURSES, requirements=DEGREE,
+    )
+    stats = summarize(rows)[LLM_ONLY]
+    assert stats["profiles"] == 1 and stats["not_run"] == 1 and stats["invalid_plans"] == 1
+    assert "1 more profiles are left out" in format_summary(rows)
+    assert "not_run" not in summarize(rows)[PATHFINDER]
 
 
 def test_a_valid_baseline_plan_is_reported_valid():
@@ -191,7 +224,7 @@ def test_gold_columns_stay_empty_when_the_role_has_no_labels():
 
 def test_a_system_without_a_plan_covers_no_gold_skills():
     def crash(profile, text):
-        raise RuntimeError("no answer")
+        raise ValueError("the model did not return a plan")
     rows = run_evaluation(
         profiles=[STUDENT], postings={"ML Engineer": "ml"}, baseline=crash, extract=fake_extract,
         score=fake_score, courses=COURSES, requirements=DEGREE, gold=GOLD, course_skills=TAUGHT,
@@ -237,6 +270,28 @@ def test_extractor_that_crashes_or_finds_nothing_scores_zero():
     for extract in (crash, lambda text: []):
         row = extraction_scores(extract=extract, postings={"Role A": "python"}, gold={"Role A": ["Python"]})[0]
         assert (row["extracted"], row["precision"], row["recall"], row["f1"]) == (0, 0.0, 0.0, 0.0)
+
+
+def test_strict_scoring_raises_instead_of_scoring_a_failed_extractor_as_zero():
+    def no_answer(text):
+        raise RuntimeError("HF_TOKEN is not set.")
+    with pytest.raises(RuntimeError):
+        extraction_scores(extract=no_answer, postings={"Role A": "python"}, gold={"Role A": ["Python"]}, strict=True)
+
+
+def test_llm_extractor_is_only_offered_when_a_token_is_set(monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    assert llm_extractor() is None
+    skills = pytest.importorskip("pathfinder.skills")
+    if not hasattr(skills, "_skills_from_model"):
+        pytest.skip("pathfinder/skills.py has no LLM extractor")
+    monkeypatch.setenv("HF_TOKEN", "hf_test")
+    assert llm_extractor() is skills._skills_from_model
+
+
+def test_extraction_table_can_carry_its_own_title():
+    scores = extraction_scores(extract=fake_extract, postings={"Role A": "python"}, gold={"Role A": ["Python"]})
+    assert format_extraction(scores, title="LLM skill extraction").splitlines()[0] == "LLM skill extraction"
 
 
 def test_nothing_to_score_gives_an_empty_list_and_a_clear_message():
@@ -286,11 +341,15 @@ def test_command_line_script_writes_a_csv(tmp_path):
     if not _ai_modules_ready():
         pytest.skip("extract_skills / score_courses are not written yet")
     out = tmp_path / "results.csv"
+    # No token and no LLM switches here, so the test never calls a paid API and gives the same result everywhere.
+    env = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "PATHFINDER_USE_HF_LLM")}
     result = subprocess.run(
-        [sys.executable, "eval/run_eval.py", "--out", str(out)], cwd=ROOT, capture_output=True, text=True,
+        [sys.executable, "eval/run_eval.py", "--out", str(out)], cwd=ROOT, capture_output=True, text=True, env=env,
     )
     assert result.returncode == 0, result.stderr
     assert "pathfinder" in result.stdout
+    assert "HF_TOKEN is not set" in result.stdout
+    assert "(100%)" not in result.stdout, "a baseline that could not run must not be scored as 100% invalid"
     assert len(list(csv.DictReader(open(out, newline="", encoding="utf-8")))) >= len(load_profiles())
     if load_postings() and load_gold_skills():
         assert "Skill extraction" in result.stdout

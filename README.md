@@ -50,6 +50,19 @@ pip install -r requirements.txt
 | Run the tests | `python -m pytest -q` |
 | Run the evaluation | `python eval/run_eval.py` |
 
+**The LLM parts** (the LLM-only baseline, LLM skill extraction, LLM-written explanations) call a
+Hugging Face model and need a token. Everything else runs without one.
+
+```bash
+export HF_TOKEN=hf_...            # a Hugging Face token that may call Inference Providers
+python eval/run_eval.py           # now also runs the baseline and scores the LLM extractor
+export PATHFINDER_USE_HF_LLM=1    # optional: the app and pipeline use the LLM extractor and explanations
+```
+
+Without a token the evaluation skips the LLM parts and says so. It never scores a model that could
+not be reached as a failed plan. Keep tokens out of the repo: use an environment variable or Colab
+Secrets.
+
 ## What is in the repo
 
 | Path | Contents |
@@ -57,10 +70,10 @@ pip install -r requirements.txt
 | `app.py` | Streamlit app: profile and job posting in, validated plan out |
 | `pathfinder/validator.py` | Rule checker for a plan |
 | `pathfinder/planner.py` | CP-SAT planner |
-| `pathfinder/skills.py` | Skill extraction from a job posting |
-| `pathfinder/matching.py` | Course relevance scores |
-| `pathfinder/explain.py` | Explanations for the chosen courses |
-| `pathfinder/baseline.py` | LLM-only baseline planner (not written yet) |
+| `pathfinder/skills.py` | Skill extraction from a job posting: a keyword list, with an optional LLM extractor |
+| `pathfinder/matching.py` | Course relevance scores from course skill labels, keywords and sentence embeddings |
+| `pathfinder/explain.py` | Explanations for the chosen courses: templates, or LLM-written when switched on |
+| `pathfinder/baseline.py` | LLM-only baseline: a language model writes the whole plan with no solver |
 | `pathfinder/evaluation.py` | Evaluation metrics |
 | `eval/run_eval.py` | Runs the evaluation and writes the CSV files in `eval/` |
 | `data/` | Courses, degree requirements, student profiles, job postings, hand labels. See [data/README.md](data/README.md) |
@@ -76,27 +89,38 @@ students each) against the job posting for that student's target role.
 |---|---|
 | Invalid plans | Plans with at least one rule violation found by the validator |
 | Skill coverage | Share of the posting's extracted skills matched by at least one planned course |
-| Gold coverage | The same, judged only from hand labels (`data/posting_skills.json`, `data/course_skills.json`) |
-| Extraction precision and recall | `extract_skills()` compared with the hand-labeled skills of each posting |
+| Gold coverage | The same, judged from hand labels (`data/posting_skills.json`, `data/course_skills.json`) |
+| Extraction precision and recall | A skill extractor compared with the hand-labeled skills of each posting |
 
-Results on December 6, 2026 (`python eval/run_eval.py` prints the current numbers):
+`python eval/run_eval.py` prints the current tables and writes them to `eval/results.csv`,
+`eval/skill_extraction.csv` and, with a token, `eval/skill_extraction_llm.csv`.
 
-| System | Profiles | Invalid plans | Avg skill coverage | Avg gold coverage |
-|---|---|---|---|---|
-| PathFinder | 30 | 0 (0%) | 46.1% | 54.3% |
-| LLM-only baseline | not evaluated yet | | | |
+Every PathFinder plan in the evaluation is valid: 0 rule violations across the 30 profiles. That is
+the one result that does not depend on any setting below.
 
-Skill extraction against the 65 hand labels: precision 98%, recall 69%.
+How to read the other numbers:
 
-Coverage counts only the courses in the plan, not courses the student already finished. Some
-labeled skills, such as AWS, are not taught by any course in the dataset, so no plan can reach 100%.
+- **The baseline row needs a real model run.** A baseline call that got no answer (no token, a
+  network error, a rate limit) is marked `not_run` and left out. Only a model answer that is not a
+  usable plan counts as an invalid plan.
+- **Keyword extraction scores on these six postings are not a held-out result.** The first keyword
+  list scored 98% precision and 69% recall. On December 7 the list was extended with phrases taken
+  from the same six postings, which raises recall on them to 100%. That says nothing about new
+  postings. The LLM extractor is scored separately, on its own.
+- **Gold coverage now favors PathFinder.** Course matching reads `data/course_skills.json`, the same
+  course labels gold coverage grades with, so PathFinder optimizes for the measure. The baseline
+  does not see those labels.
+- **Course matching can differ between machines.** It uses sentence embeddings when the
+  `sentence-transformers` model can load and falls back to labels and keywords when it cannot, so
+  coverage numbers depend on where the evaluation ran. Set `PATHFINDER_USE_EMBEDDINGS=0` to turn
+  embeddings off.
+- Coverage counts only the courses in the plan, not courses the student already finished. Some
+  labeled skills, such as AWS, are not taught by any course in the dataset, so no plan can reach 100%.
 
 ## Status and limits
 
-- Skill extraction currently matches a fixed list of 42 skills by keyword. It misses skills that a
-  posting describes in other words, which is what the recall number shows. Extraction with a
-  language model is planned.
-- The LLM-only baseline is not written yet, so there is no comparison row.
+- Skill extraction uses a keyword list of 42 skills by default. The LLM extractor is optional and
+  maps the model's answer back onto the same 42 skill names.
 - The dataset has 30 courses: the 20 required major courses (59 units) and 10 senior electives,
   from the SFSU Bulletin 2025-2026. The degree needs 15 elective units.
 - Plans do not consider which semester a course is offered, class times, or seat availability.

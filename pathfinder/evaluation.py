@@ -4,15 +4,20 @@ For every student profile it builds a plan with PathFinder and, once pathfinder/
 baseline_plan() function, with the LLM-only baseline too. Each plan gets three measurements:
 
   validity        validate_plan() violations. A plan with one or more violations is invalid.
-                  A system that fails to return a usable plan at all also counts as invalid.
+                  A system that answers with something that is not a usable plan also counts as
+                  invalid. A baseline call that never got an answer (no API token, a network error,
+                  a rate limit) is recorded as "not_run" and left out of the comparison, because it
+                  says nothing about how well the model plans.
   skill coverage  share of the job posting's skills that at least one PLANNED course matches.
                   (Courses the student already completed are not counted.) The skills come from
                   extract_skills() and the matches from score_courses(), the same code PathFinder
                   uses to choose electives.
   gold coverage   the same question answered from hand labels only: of the skills a person labeled
                   in the posting (data/posting_skills.json), the share that a planned course teaches
-                  according to data/course_skills.json. No project code is involved in the labels,
-                  so this is the independent check.
+                  according to data/course_skills.json. It does not use skill extraction at all.
+                  Caveat: score_courses() now reads data/course_skills.json too, so PathFinder
+                  chooses electives using the same course labels this measure grades with. That
+                  favors PathFinder over the baseline on this measure. Validity has no such bias.
 
 run_evaluation() returns one row per profile and system; format_summary() prints the comparison
 table; write_csv() saves the rows.
@@ -34,6 +39,7 @@ from pathfinder.validator import load_courses, normalize_id, validate_plan
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PATHFINDER = "pathfinder"
 LLM_ONLY = "llm_only"
+NOT_RUN = "not_run"   # violation_types value for a baseline call that never got an answer
 FIELDS = [
     "profile_id", "target_role", "system", "produced_plan", "valid", "violations", "violation_types",
     "semesters", "units", "skills", "skills_covered", "skill_coverage", "covered_skills",
@@ -239,8 +245,11 @@ def run_evaluation(profiles=None, postings=None, baseline="auto", extract=None, 
             continue
         try:
             plan = baseline_fn(profile, job_text)
-        except Exception as error:
-            add(LLM_ONLY, None, failure="error", note=f"{type(error).__name__}: {error}")
+        except ValueError as error:   # the model answered, but not with a usable plan: its failure
+            add(LLM_ONLY, None, failure="malformed_output", note=f"{type(error).__name__}: {error}")
+            continue
+        except Exception as error:    # no answer at all (no token, network, rate limit): not a result
+            add(LLM_ONLY, None, failure=NOT_RUN, note=f"{type(error).__name__}: {error}")
             continue
         if not _well_formed(plan):
             add(LLM_ONLY, None, failure="malformed_output", note="baseline did not return a list of semesters")
@@ -254,11 +263,20 @@ def summarize(rows):
 
     "avg_gold_coverage_pct" is included only when at least one of the system's rows has hand labels,
     and it averages over those rows.
+
+    Rows marked not_run (the system never answered) are left out of every number. "not_run" counts
+    them when there are any. If the system did not run for any profile, its entry is only
+    {"profiles": 0, "not_run": count, "reason": the first error}.
     """
     summary = {}
     for system in (PATHFINDER, LLM_ONLY):
         mine = [row for row in rows if row["system"] == system]
         if not mine:
+            continue
+        skipped = [row for row in mine if row["violation_types"] == NOT_RUN]
+        mine = [row for row in mine if row["violation_types"] != NOT_RUN]
+        if not mine:
+            summary[system] = {"profiles": 0, "not_run": len(skipped), "reason": skipped[0]["note"]}
             continue
         invalid = sum(1 for row in mine if not row["valid"])
         summary[system] = {
@@ -271,6 +289,8 @@ def summarize(rows):
         labeled = [row["gold_coverage"] for row in mine if row.get("gold_coverage", "") != ""]
         if labeled:
             summary[system]["avg_gold_coverage_pct"] = round(100 * sum(labeled) / len(labeled), 1)
+        if skipped:
+            summary[system]["not_run"] = len(skipped)
     return summary
 
 
@@ -283,7 +303,15 @@ def format_summary(rows):
     with_gold = any("avg_gold_coverage_pct" in stats for stats in summary.values())
     header = f"{'System':<12}{'Profiles':>9}{'Invalid plans':>16}{'Avg violations':>16}{'Avg skill coverage':>20}"
     lines = [header + (f"{'Avg gold coverage':>19}" if with_gold else "")]
+    notes = []
     for system, stats in summary.items():
+        if not stats["profiles"]:
+            notes.append(f"{system:<12}not evaluated: it did not run for any of the {stats['not_run']} profiles "
+                         f"({stats['reason']})")
+            continue
+        if stats.get("not_run"):
+            notes.append(f"{system:<12}{stats['not_run']} more profiles are left out because the system did not "
+                         "run for them (see the note column in the CSV)")
         invalid = f"{stats['invalid_plans']} ({stats['invalid_plans_pct']:g}%)"
         line = (
             f"{system:<12}{stats['profiles']:>9}{invalid:>16}{stats['avg_violations']:>16g}"
@@ -293,6 +321,7 @@ def format_summary(rows):
             gold_pct = stats.get("avg_gold_coverage_pct")
             line += f"{'-' if gold_pct is None else str(gold_pct) + '%':>19}"
         lines.append(line)
+    lines.extend(notes)
     if not summary:
         lines.append("(no profiles to evaluate)")
     elif LLM_ONLY not in summary:
@@ -300,20 +329,42 @@ def format_summary(rows):
     return "\n".join(lines)
 
 
-def extraction_scores(extract=None, postings=None, gold=None):
+def llm_extractor():
+    """The LLM skill extractor on its own, with no keyword fallback, or None when it cannot run here.
+
+    extract_skills() quietly falls back to the keyword list when the model fails, so scoring it
+    would mix the two. This returns pathfinder.skills._skills_from_model instead, and only when an
+    HF_TOKEN is set in the environment.
+    """
+    import os
+    try:
+        from pathfinder import skills
+    except Exception:
+        return None
+    extract = getattr(skills, "_skills_from_model", None)
+    return extract if callable(extract) and os.getenv("HF_TOKEN") else None
+
+
+def extraction_scores(extract=None, postings=None, gold=None, strict=False):
     """Score skill extraction against the hand labels. One row per posting, then an ALL row.
 
     extract    function job_text -> list of skills; defaults to pathfinder.skills.extract_skills
     postings   {role: posting text}; defaults to data/job_postings.json
     gold       {role: [hand-labeled skills]}; defaults to data/posting_skills.json
+    strict     False: an extractor that raises an error on a posting counts as having found nothing.
+               True: the error is raised, so "the extractor did not run" is never scored as 0%.
 
     precision  of the skills that were extracted, the share that a person also labeled
     recall     of the skills a person labeled, the share that was extracted
     f1         the usual combination of the two: 2 * precision * recall / (precision + recall)
 
     Skill names are compared ignoring case. The ALL row adds up the counts of every posting before
-    dividing (a micro average). A posting without hand labels is skipped, and an extractor that
-    raises an error on a posting counts as having found nothing. Returns [] when nothing can be scored.
+    dividing (a micro average). A posting without hand labels is skipped. Returns [] when nothing
+    can be scored.
+
+    These scores only mean something for postings the extractor was not tuned on. If phrases from
+    the labeled postings are added to the extractor's word list, recall on those postings goes up
+    without the extractor getting any better on new postings.
     """
     if extract is None:
         from pathfinder.skills import extract_skills as extract
@@ -339,6 +390,8 @@ def extraction_scores(extract=None, postings=None, gold=None):
         try:
             found = {skill.lower(): skill for skill in extract(text)}
         except Exception:
+            if strict:
+                raise
             found = {}
         wanted = {skill.lower(): skill for skill in labels}
         rows.append(score_row(
@@ -351,13 +404,13 @@ def extraction_scores(extract=None, postings=None, gold=None):
     return rows
 
 
-def format_extraction(scores):
+def format_extraction(scores, title="Skill extraction compared with the hand labels"):
     """The skill-extraction table as text, for the terminal, the notebook, and the report."""
     if not scores:
         return "Skill extraction: not scored yet (needs data/job_postings.json and data/posting_skills.json)"
     width = max(len(row["role"]) for row in scores) + 2
     lines = [
-        "Skill extraction compared with the hand labels",
+        title,
         f"{'Posting':<{width}}{'Labeled':>8}{'Extracted':>11}{'Correct':>9}{'Precision':>11}{'Recall':>8}{'F1':>7}",
     ]
     for row in scores:
