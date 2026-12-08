@@ -28,8 +28,17 @@ A profile looks like `{"completed": ["CSC 101"], "max_units": 15, "semesters": 8
 
 ## Run it
 
-**Live app:** <https://pathfinder-sfsu.streamlit.app>. Pick an example student, paste a job posting,
-and click *Build my plan*.
+**Live app:** <https://pathfinder-sfsu.streamlit.app>. It has five tabs:
+
+| Tab | What it shows |
+|---|---|
+| Build a plan | Pick an example student and a job posting, click *Build my plan*, get a checked plan |
+| How it works | The problem, the five steps, the rules the planner cannot break, the dataset |
+| PathFinder vs. an LLM alone | Any test student's plan from PathFinder next to the plan an LLM wrote alone, with every broken rule marked |
+| Results | The evaluation numbers below, read from the files in `eval/` |
+| What we learned | Lessons, limits, next steps, team |
+
+[docs/demo_script.md](docs/demo_script.md) is a click-by-click script for presenting the project from the app.
 
 **Notebook, no install:** open the notebook in
 [Google Colab](https://colab.research.google.com/github/GaloReyes00/pathfinder/blob/main/PathFinder.ipynb)
@@ -83,9 +92,11 @@ Colab Secrets.
 | `pathfinder/baseline.py` | LLM-only baseline: a language model writes the whole plan with no solver |
 | `pathfinder/llm.py` | Calls a chat model through any OpenAI-compatible API, with retries on rate limits |
 | `pathfinder/evaluation.py` | Evaluation metrics |
-| `eval/run_eval.py` | Runs the evaluation and writes the CSV files in `eval/` |
+| `pathfinder/report.py` | Reads the saved results in `eval/` for the app's tabs and names each broken rule |
+| `eval/run_eval.py` | Runs the evaluation and writes the CSV files and `run_info.json` in `eval/` |
 | `eval/check_llm.py` | Checks the LLM setup before a long run |
 | `data/` | Courses, degree requirements, student profiles, job postings, hand labels. See [data/README.md](data/README.md) |
+| `docs/demo_script.md` | Script for presenting the project from the live app |
 | `tests/` | Automated tests |
 | `PathFinder.ipynb` | Colab notebook that runs every stage |
 
@@ -102,7 +113,9 @@ students each) against the job posting for that student's target role.
 | Extraction precision and recall | A skill extractor compared with the hand-labeled skills of each posting |
 
 `python eval/run_eval.py` prints the current tables and writes them to `eval/results.csv`,
-`eval/skill_extraction.csv` and, with a token, `eval/skill_extraction_llm.csv`.
+`eval/skill_extraction.csv`, `eval/run_info.json` and, with a model set up, `eval/skill_extraction_llm.csv`.
+The app's results tabs read these files, so a run without a model leaves saved LLM-only plans in
+place unless you pass `--overwrite`.
 
 ### Results (December 7, 2026)
 
@@ -117,7 +130,7 @@ profile, job posting, course catalog and degree requirements, and writes the who
 | Rule violations per plan | 0 | 1.55 (most: 6) |
 | Skill coverage | 65.2% | 64.5% |
 | Gold coverage | 62.6% | 62.3% |
-| Semesters planned | 4.17 | 4.83 |
+| Semesters to graduate | 4.17 | 4.52 |
 
 Every PathFinder plan is valid: 0 rule violations across the 30 profiles. That is the one result
 that does not depend on any setting below.
@@ -130,13 +143,15 @@ What the LLM alone got wrong:
   next to CSC 340), although the prompt says prerequisites must be completed in an earlier semester.
 - **Longer plans fail more.** All 11 students with fewer than 9 finished courses got an invalid plan.
   Of the 18 students with 9 or more, 8 got a valid one.
-- **Valid plans are longer.** The 8 valid LLM plans take 3.4 semesters on average. PathFinder's plans
-  for the same 8 students take 2.6.
+- **Valid plans are longer.** The 8 valid LLM plans take 26 semesters in total. PathFinder's plans
+  for the same 8 students take 21.
 - **Coverage is about the same.** The LLM picks job-relevant courses about as well as PathFinder; it
   loses on the rules.
 
 One student (P21) is left out of the LLM column: the model used its whole answer budget and returned
 no answer. On the other 29 students PathFinder's skill coverage is 66.0% and its gold coverage 63.6%.
+"Semesters to graduate" counts only semesters that have courses in them: the model padded 9 of its
+plans with an empty semester at the end.
 
 Skill extraction, compared with the 65 hand-labeled skills in the six postings:
 
